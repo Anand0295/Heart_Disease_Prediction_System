@@ -64,3 +64,7 @@ By working with this dataset, practitioners can learn how to:
 - Domain: Healthcare and Cardiovascular Analytics
 
 This dataset is ideal for beginners who are learning Data Science as well as professionals looking to demonstrate practical skills in supervised classification, preprocessing pipelines, exploratory data analysis, and end-to-end machine learning deployment using Python.
+
+## Live App
+
+[Heart Disease Prediction System (Streamlit)](https://heartdiseasepredictionsystem-encjpzxaevrpijb5npajwc.streamlit.app)
