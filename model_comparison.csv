@@ -1,0 +1,4 @@
+Model,Train Accuracy,Test Accuracy,Precision,Recall,F1 Score
+Logistic Regression,0.8396,0.8297,0.8442,0.8497,0.8469
+XGBoost,0.9439,0.8225,0.8421,0.8366,0.8393
+Random Forest,0.9439,0.8152,0.8312,0.8366,0.8339
