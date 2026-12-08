@@ -27,8 +27,33 @@ DATABASE_URL = os.getenv(
 )
 
 connect_args = {"connect_timeout": 2} if DATABASE_URL.startswith("postgresql") else {}
-engine = create_engine(DATABASE_URL, pool_pre_ping=True, connect_args=connect_args)
-SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
+_DB_DRIVER_ERROR: str | None = None
+engine = None
+SessionLocal = None
+
+
+def _build_engine():
+    """Initialize SQLAlchemy engine, falling back between psycopg2 and psycopg v3 drivers."""
+    urls = [DATABASE_URL]
+    if DATABASE_URL.startswith("postgresql://"):
+        urls.append(DATABASE_URL.replace("postgresql://", "postgresql+psycopg://", 1))
+        urls.append(DATABASE_URL.replace("postgresql://", "postgresql+psycopg2://", 1))
+
+    last_exc: Exception | None = None
+    for url in urls:
+        try:
+            return create_engine(url, pool_pre_ping=True, connect_args=connect_args)
+        except Exception as exc:
+            last_exc = exc
+    raise last_exc or RuntimeError("Could not initialize database engine.")
+
+
+try:
+    engine = _build_engine()
+    SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
+except Exception as exc:
+    _DB_DRIVER_ERROR = f"Unavailable ({exc.__class__.__name__})"
+
 Base = declarative_base()
 
 
@@ -64,6 +89,8 @@ class PatientPrediction(Base):
 
 def init_db() -> tuple[bool, str]:
     """Create database tables if needed (recreating if schema changed) and check connectivity."""
+    if engine is None:
+        return False, _DB_DRIVER_ERROR or "Unavailable"
     try:
         inspector = inspect(engine)
         table_name = PatientPrediction.__tablename__
@@ -80,6 +107,8 @@ def init_db() -> tuple[bool, str]:
 
 def check_db_status() -> tuple[bool, str]:
     """Check whether PostgreSQL is reachable."""
+    if engine is None:
+        return False, _DB_DRIVER_ERROR or "Unavailable"
     try:
         with engine.connect() as conn:
             conn.execute(text("SELECT 1"))
@@ -95,6 +124,8 @@ def log_prediction(
     probability: float,
 ) -> tuple[bool, str]:
     """Persist a prediction row to PostgreSQL."""
+    if SessionLocal is None:
+        return False, "PostgreSQL not configured in this environment."
     session = SessionLocal()
     try:
         row = PatientPrediction(
@@ -129,6 +160,8 @@ def log_prediction(
 
 def get_recent_predictions(limit: int = 15) -> tuple[pd.DataFrame, str | None]:
     """Return recent predictions from PostgreSQL."""
+    if SessionLocal is None:
+        return pd.DataFrame(), _DB_DRIVER_ERROR or "PostgreSQL unavailable"
     session = SessionLocal()
     try:
         rows = (

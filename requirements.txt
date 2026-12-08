@@ -3,6 +3,7 @@ numpy
 xgboost
 scikit-learn
 sqlalchemy
+psycopg[binary]
 psycopg2-binary
 streamlit
 joblib
