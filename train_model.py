@@ -6,6 +6,7 @@ import pickle
 import joblib
 import numpy as np
 import pandas as pd
+import sklearn
 from sklearn.compose import ColumnTransformer
 from sklearn.ensemble import RandomForestClassifier
 from sklearn.impute import SimpleImputer
@@ -218,6 +219,7 @@ def train_and_save_models(
         "num_cols": num_cols,
         "cat_cols": cat_cols,
         "labels": LABELS,
+        "sklearn_version": sklearn.__version__,
     }
     joblib.dump(bundle, bundle_path)
     with open(pickle_path, "wb") as file:

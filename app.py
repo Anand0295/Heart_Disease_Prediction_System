@@ -10,19 +10,12 @@ import pickle
 
 import joblib
 import pandas as pd
+import sklearn
 import streamlit as st
 # import xgboost
 
 from database import check_db_status, get_recent_predictions, init_db, log_prediction
 from train_model import BUNDLE_PATH, PICKLE_BUNDLE_PATH, train_and_save_models
-from trial_matcher import (
-    DEFAULT_CONDITION,
-    DEFAULT_PAGE_SIZE,
-    get_chroma_collection,
-    load_embedding_model,
-    match_patient_to_trials,
-    sync_clinical_trials,
-)
 
 st.set_page_config(
     page_title="Heart Disease Prediction System",
@@ -35,26 +28,37 @@ def load_model_bundle(
     pickle_path: str = str(PICKLE_BUNDLE_PATH),
     joblib_path: str = str(BUNDLE_PATH),
 ) -> dict:
-    """Load the 3-model pipeline bundle via pickle (or joblib fallback), training if missing."""
+    """Load the 3-model bundle, retraining cleanly if missing or sklearn version differs."""
     pkl = Path(pickle_path)
     jbl = Path(joblib_path)
-    if pkl.exists():
-        with open(pkl, "rb") as file:
-            return pickle.load(file)
-    if jbl.exists():
-        return joblib.load(jbl)
+    try:
+        if pkl.exists():
+            with open(pkl, "rb") as file:
+                b = pickle.load(file)
+            if b.get("sklearn_version") == sklearn.__version__:
+                return b
+        if jbl.exists():
+            b = joblib.load(jbl)
+            if b.get("sklearn_version") == sklearn.__version__:
+                return b
+    except Exception:
+        pass
     return train_and_save_models(bundle_path=jbl, pickle_path=pkl)
 
 
 @st.cache_resource
 def get_embedder():
     """Cache the Sentence-Transformers embedding model across reruns."""
+    from trial_matcher import load_embedding_model
+
     return load_embedding_model()
 
 
 @st.cache_resource
 def get_trials_collection():
     """Cache the persistent ChromaDB collection handle."""
+    from trial_matcher import get_chroma_collection
+
     return get_chroma_collection()
 
 
@@ -64,7 +68,7 @@ def ensure_database_initialized() -> tuple[bool, str]:
     return init_db()
 
 
-# Initialize cached resources
+# Initialize lightweight cached resources (defer heavy SentenceTransformer load until needed)
 db_init_ok, db_init_msg = ensure_database_initialized()
 bundle = load_model_bundle()
 pipelines = bundle["pipelines"]
@@ -73,9 +77,6 @@ confusion_matrices = bundle["confusion_matrices"]
 feature_columns = bundle["features"]
 risk_labels = bundle["labels"]
 best_model_name = bundle["best_model_name"]
-
-embedder = get_embedder()
-collection = get_trials_collection()
 
 
 # Sidebar: Overview, Model Selector, ClinicalTrials.gov sync controls, and System Status
@@ -110,14 +111,14 @@ with st.sidebar:
     st.subheader("ClinicalTrials.gov Sync")
     trial_condition = st.text_input(
         "Condition Query",
-        value=DEFAULT_CONDITION,
+        value=os.getenv("CLINICAL_TRIALS_CONDITION", "heart disease"),
         help="Passed as query.cond to ClinicalTrials.gov API v2 (RECRUITING studies).",
     )
     trial_fetch_limit = st.slider(
         "Studies to Fetch",
         min_value=5,
         max_value=50,
-        value=DEFAULT_PAGE_SIZE,
+        value=int(os.getenv("CLINICAL_TRIALS_PAGE_SIZE", "20")),
         step=5,
     )
     top_k_trials = st.slider(
@@ -131,12 +132,22 @@ with st.sidebar:
         with st.spinner(
             "Fetching recruiting studies from ClinicalTrials.gov & indexing..."
         ):
-            sync_result = sync_clinical_trials(
-                embedder=embedder,
-                collection=collection,
-                condition=trial_condition.strip() or DEFAULT_CONDITION,
-                page_size=trial_fetch_limit,
-            )
+            try:
+                from trial_matcher import sync_clinical_trials
+
+                embedder = get_embedder()
+                collection = get_trials_collection()
+                sync_result = sync_clinical_trials(
+                    embedder=embedder,
+                    collection=collection,
+                    condition=trial_condition.strip() or "heart disease",
+                    page_size=trial_fetch_limit,
+                )
+            except Exception as exc:
+                sync_result = {
+                    "ok": False,
+                    "message": f"Trial sync unavailable: {exc}",
+                }
         if sync_result["ok"]:
             st.success(sync_result["message"])
         else:
@@ -154,7 +165,11 @@ with st.sidebar:
         )
 
     st.info(f"Model Bundle: 3 Pipelines Loaded ({len(feature_columns)} features)")
-    st.info(f"ChromaDB Index: {collection.count()} recruiting trials")
+    try:
+        chroma_count = get_trials_collection().count()
+        st.info(f"ChromaDB Index: {chroma_count} recruiting trials")
+    except Exception:
+        st.info("ChromaDB Index: Ready on demand")
 
 
 # Main Page Header
@@ -324,33 +339,44 @@ if st.button("Predict Heart Disease Risk", type="primary"):
     )
     st.session_state["last_log_status"] = (logged_ok, log_msg)
 
-    if collection.count() == 0:
+    try:
+        from trial_matcher import match_patient_to_trials, sync_clinical_trials
+
+        embedder = get_embedder()
+        collection = get_trials_collection()
+        if collection.count() == 0:
+            with st.spinner(
+                "ChromaDB index is empty -- syncing recruiting heart trials..."
+            ):
+                auto_sync = sync_clinical_trials(
+                    embedder=embedder,
+                    collection=collection,
+                    condition=trial_condition.strip() or "heart disease",
+                    page_size=trial_fetch_limit,
+                )
+                st.session_state["auto_sync_msg"] = auto_sync
+
         with st.spinner(
-            "ChromaDB index is empty -- syncing recruiting heart trials..."
+            "Running semantic retrieval and TrialGPT-style criterion screening..."
         ):
-            auto_sync = sync_clinical_trials(
+            matched_trials, patient_summary, match_warning = match_patient_to_trials(
+                patient_data=patient_data,
+                prediction=prediction,
+                probability=probability,
                 embedder=embedder,
                 collection=collection,
-                condition=trial_condition.strip() or DEFAULT_CONDITION,
-                page_size=trial_fetch_limit,
+                top_k=top_k_trials,
             )
-            st.session_state["auto_sync_msg"] = auto_sync
-
-    with st.spinner(
-        "Running semantic retrieval and TrialGPT-style criterion screening..."
-    ):
-        matched_trials, patient_summary, match_warning = match_patient_to_trials(
-            patient_data=patient_data,
-            prediction=prediction,
-            probability=probability,
-            embedder=embedder,
-            collection=collection,
-            top_k=top_k_trials,
-        )
+            st.session_state["last_matches"] = (
+                matched_trials,
+                patient_summary,
+                match_warning,
+            )
+    except Exception as exc:
         st.session_state["last_matches"] = (
-            matched_trials,
-            patient_summary,
-            match_warning,
+            [],
+            "",
+            f"Clinical trial matching unavailable: {exc}",
         )
 
 
