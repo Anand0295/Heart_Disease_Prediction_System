@@ -157,12 +157,9 @@ with st.sidebar:
     st.subheader("System Status")
     db_ok, db_status_text = check_db_status()
     if db_ok:
-        st.success(f"PostgreSQL: {db_status_text}")
+        st.success(f"Database: {db_status_text}")
     else:
-        st.warning(f"PostgreSQL: {db_status_text}")
-        st.caption(
-            "Predictions still run; start PostgreSQL with database `heart_db` to enable logging."
-        )
+        st.warning(f"Database: {db_status_text}")
 
     st.info(f"Model Bundle: 3 Pipelines Loaded ({len(feature_columns)} features)")
     try:

@@ -2,6 +2,7 @@
 
 from datetime import datetime, timezone
 import os
+from pathlib import Path
 from typing import Any
 
 import pandas as pd
@@ -21,31 +22,54 @@ from sqlalchemy.orm import declarative_base, sessionmaker
 
 load_dotenv()
 
-DATABASE_URL = os.getenv(
-    "DATABASE_URL",
-    "postgresql://anand@localhost:5432/heart_db",
-)
 
-connect_args = {"connect_timeout": 2} if DATABASE_URL.startswith("postgresql") else {}
+def _resolve_database_url() -> str:
+    env_url = os.getenv("DATABASE_URL")
+    if env_url:
+        return env_url
+    try:
+        import streamlit as st
+
+        if "DATABASE_URL" in st.secrets:
+            return str(st.secrets["DATABASE_URL"])
+    except Exception:
+        pass
+    return "postgresql://anand@localhost:5432/heart_db"
+
+
+DATABASE_URL = _resolve_database_url()
+SQLITE_FALLBACK_URL = f"sqlite:///{Path(__file__).resolve().parent / 'predictions.db'}"
+
 _DB_DRIVER_ERROR: str | None = None
+DB_BACKEND = "PostgreSQL"
 engine = None
 SessionLocal = None
 
 
 def _build_engine():
-    """Initialize SQLAlchemy engine, falling back between psycopg2 and psycopg v3 drivers."""
+    """Initialize PostgreSQL engine if reachable; otherwise fall back to local SQLite."""
+    global DB_BACKEND
     urls = [DATABASE_URL]
     if DATABASE_URL.startswith("postgresql://"):
         urls.append(DATABASE_URL.replace("postgresql://", "postgresql+psycopg://", 1))
         urls.append(DATABASE_URL.replace("postgresql://", "postgresql+psycopg2://", 1))
 
-    last_exc: Exception | None = None
+    connect_args = {"connect_timeout": 2} if DATABASE_URL.startswith("postgresql") else {}
     for url in urls:
         try:
-            return create_engine(url, pool_pre_ping=True, connect_args=connect_args)
-        except Exception as exc:
-            last_exc = exc
-    raise last_exc or RuntimeError("Could not initialize database engine.")
+            eng = create_engine(url, pool_pre_ping=True, connect_args=connect_args)
+            with eng.connect() as conn:
+                conn.execute(text("SELECT 1"))
+            DB_BACKEND = "PostgreSQL" if url.startswith("postgresql") else "SQLite"
+            return eng
+        except Exception:
+            continue
+
+    DB_BACKEND = "SQLite (Cloud Fallback)"
+    return create_engine(
+        SQLITE_FALLBACK_URL,
+        connect_args={"check_same_thread": False},
+    )
 
 
 try:
@@ -100,19 +124,19 @@ def init_db() -> tuple[bool, str]:
             if not expected_cols.issubset(existing_cols):
                 PatientPrediction.__table__.drop(bind=engine)
         Base.metadata.create_all(bind=engine)
-        return True, "Connected to PostgreSQL (`patient_predictions` ready)."
+        return True, f"Connected to {DB_BACKEND} (`patient_predictions` ready)."
     except SQLAlchemyError as exc:
         return False, f"Unavailable ({exc.__class__.__name__})"
 
 
 def check_db_status() -> tuple[bool, str]:
-    """Check whether PostgreSQL is reachable."""
+    """Check whether the active database backend is reachable."""
     if engine is None:
         return False, _DB_DRIVER_ERROR or "Unavailable"
     try:
         with engine.connect() as conn:
             conn.execute(text("SELECT 1"))
-        return True, "Connected"
+        return True, f"{DB_BACKEND} Connected"
     except SQLAlchemyError as exc:
         return False, f"Unavailable ({exc.__class__.__name__})"
 
